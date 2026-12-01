@@ -95,7 +95,7 @@ sparsyfed). Client partitions are created by each method at run time.
 
 ## Running
 
-Small check on CPU (a few minutes per method; it does not reproduce paper
+Small check on CPU (7 to 40 minutes per method on 2 CPU threads; it does not reproduce paper
 numbers):
 
 ```bash
