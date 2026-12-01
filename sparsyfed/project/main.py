@@ -404,7 +404,9 @@ def main(cfg: DictConfig) -> None:
                 str((results_dir).resolve()),
                 "now",
             )
-            # Try to empty the wandb folder of old local runs
+            # Try to empty the wandb folder of old local runs.
+            # Housekeeping only: a failure (e.g. offline mode, no login)
+            # must not fail a finished run.
             log(
                 logging.INFO,
                 subprocess.run(
@@ -416,7 +418,7 @@ def main(cfg: DictConfig) -> None:
                     ],
                     capture_output=True,
                     text=True,
-                    check=True,
+                    check=False,
                 ),
             )
 
