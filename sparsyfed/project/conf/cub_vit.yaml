@@ -48,7 +48,7 @@ wandb:
       - seed_${fed.seed}
       - patitioning_${dataset.name}
     entity: null
-    mode: online
+    mode: offline
     name: ${task.model_and_data}_${task.train_structure}-a${task.alpha}-s${task.sparsity}-${dataset.name}-${strategy.name}
 
 # For Ray cluster usage

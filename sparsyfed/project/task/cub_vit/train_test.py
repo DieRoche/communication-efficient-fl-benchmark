@@ -152,7 +152,8 @@ def train_local_log(
 
     # Initialize W&B run for this client's training
     run = wandb.init(
-        project="fl-client-training",
+        project="communication-efficient-fl-benchmark",
+        mode="offline",
         group=f"round_{config.curr_round}",
         name=f"client_{config.cid}_round_{config.curr_round}",
         reinit=True,  # Allow multiple runs in same process

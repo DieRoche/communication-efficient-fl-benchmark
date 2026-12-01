@@ -15,7 +15,7 @@ mkdir -p logs
 
 module load mamba
 eval "$(micromamba shell hook --shell bash)"
-micromamba activate dieRoche
+micromamba activate <your-env>
 
 export OMP_NUM_THREADS=1
 export MKL_NUM_THREADS=1

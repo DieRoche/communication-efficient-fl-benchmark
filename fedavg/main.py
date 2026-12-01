@@ -871,6 +871,7 @@ def main():
     if args.wandb_enabled:
         wandb.init(
             project=args.wandb_project,
+            mode=args.wandb_mode,
             name=run_name,
             config={k: v for k, v in vars(args).items()},
         )

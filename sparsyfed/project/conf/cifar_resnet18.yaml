@@ -30,7 +30,7 @@ save_frequency: 1
 to_clean_once: [history, parameters, yaml, log]
 
 # Control wandb logging
-use_wandb: true
+use_wandb: false
 
 # Test without Ray to enable easy error detection
 test_clients:
@@ -42,11 +42,11 @@ test_clients:
 # change the name
 wandb:
   setup:
-    project: compression_FL
+    project: communication-efficient-fl-benchmark
     tags:
       - strategy_${strategy.name}
     entity: null
-    mode: online
+    mode: offline
     name: Sparsyfed_cifar${dataset.num_classes}_resnet_${sparsity_pct:${task.sparsity}}_${fed.num_clients_per_round}cl
 
 # For Ray cluster usage

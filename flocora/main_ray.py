@@ -437,6 +437,7 @@ if __name__ == "__main__":
             entity=args.entity,
             # set the wandb project where this run will be logged
             project=args.wandb_prj_name,
+            mode=args.wandb_mode,
             name=gen_run_name(args),
             # track hyperparameters and run metadata
             config=args

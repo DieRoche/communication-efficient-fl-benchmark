@@ -29,8 +29,10 @@ wandb_run_name = (
     f"FedQClip_{args.dataset}_{args.model}_{participating_clients}cl"
 )
 
+# With --wandb_enabled false the run is disabled and wandb.log() does nothing.
 wandb.init(
-    project="compression_FL",
+    project=args.wandb_project,
+    mode=args.wandb_mode if args.wandb_enabled else "disabled",
     config={k: v for k, v in vars(args).items()},
     name=wandb_run_name,
 )
