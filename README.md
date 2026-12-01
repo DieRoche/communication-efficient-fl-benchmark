@@ -81,7 +81,7 @@ supported well on native Windows; on Windows use WSL2.
 ## Data
 
 Datasets are not stored in this repository. Download CIFAR-10 and CIFAR-100
-once into `data/` at the repository root (about 340 MB), with any of the
+once into `data/` at the repository root (about 700 MB including the downloaded archives), with any of the
 environments above:
 
 ```bash
