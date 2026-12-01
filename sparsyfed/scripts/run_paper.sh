@@ -58,6 +58,9 @@ case "$VARIANT" in
            task.transport_compression.min_tensor_size=128) ;;
 esac
 
+# Create the client partitions once (skipped if they already exist).
+python -m project.task.cifar_resnet18.dataset_preparation --config-name=cifar_resnet18 "${COMMON[@]}"
+
 for i in $(seq 1 "$N_REPEATS"); do
   echo "== $VARIANT CIFAR-$NUM_CLASSES clients=$CLIENTS_PER_ROUND repeat $i/$N_REPEATS"
   python -m project.main --config-name=cifar_resnet18 "${COMMON[@]}" "${EXTRA[@]}"

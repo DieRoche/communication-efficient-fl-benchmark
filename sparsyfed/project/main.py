@@ -17,6 +17,7 @@ from typing import Union, cast
 
 import flwr as fl
 import hydra
+import torch
 from flwr.common.logger import log
 from hydra.core.hydra_config import HydraConfig
 from hydra.utils import instantiate
@@ -340,8 +341,10 @@ def main(cfg: DictConfig) -> None:
             # If multiple ray servers run in parallel
             # you should provide them from wherever
             # you start your server (e.g., sh script)
+            # One GPU when available (as in the paper runs); 0 on CPU-only
+            # machines, where Ray refuses to start with num_gpus=1.
             ray_init_args = {
-                "num_gpus": 1.0,
+                "num_gpus": 1.0 if torch.cuda.is_available() else 0.0,
                 "include_dashboard": False,
             }
 
