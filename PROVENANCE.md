@@ -21,6 +21,8 @@ training, aggregation or cost accounting:
   `--data_root`.
 - Personal settings (W&B entity, environment name, local paths) are removed.
 - Environment files, launch scripts and smoke tests are added.
+- sparsyfed asks Ray for a GPU only when CUDA is available, and a failed
+  W&B cleanup command at the end of a run no longer fails the run.
 
 ## Commit of each paper run
 
