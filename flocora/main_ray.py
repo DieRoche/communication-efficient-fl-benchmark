@@ -232,27 +232,7 @@ if __name__ == "__main__":
             args.feature_maps, input_shape, num_classes, batchn=args.batchn
         )
 
-        if args.from_pretrained:
-            try:
-                server_model= load_pretrained(server_model,args.model)
-            except:
-                pass
-
-        base_model_state_items = [
-            (name, tensor)
-            for name, tensor in server_model.state_dict().items()
-            if not (args.fedbn and "bn" in name)
-        ]
-        base_model_params = [tensor.cpu().numpy() for _, tensor in base_model_state_items]
-        base_parameter_names = [name for name, _ in base_model_state_items]
-        base_parameter_shapes = [tuple(tensor.shape) for _, tensor in base_model_state_items]
-        forbidden_base_tokens = ("lora_", "hada_", "modules_to_save")
-        if any(any(token in name for token in forbidden_base_tokens) for name in base_parameter_names):
-            raise RuntimeError("Base initialization payload unexpectedly contains PEFT tensors.")
-        if len(base_model_params) != len(base_parameter_names):
-            raise RuntimeError("Base initialization payload metadata does not match tensor list.")
-        base_initial_parameters = ndarrays_to_flower_parameters_payload(base_model_params)
-        full_model_size = flower_parameters_size_bytes(base_initial_parameters)
+        full_model_size = compute_payload_size_bytes(get_params(server_model,args.fedbn))
 
         target_modules, modules_to_save,rank_pattern = gen_rank_pattern(server_model,r=args.lora_r,mode=args.lora_ablation_mode,ratio= args.loha_ratio)
         
@@ -263,6 +243,12 @@ if __name__ == "__main__":
                                lora_type= args.strategy[3:],
                                rank_pattern=rank_pattern)
 
+        if args.from_pretrained:
+            try:
+                server_model= load_pretrained(server_model,args.model)
+            except:
+                pass
+
         server_model = inject_low_rank(server_model,lora_config)
 
         _trainable,_total = server_model.get_nb_trainable_parameters()
@@ -270,7 +256,7 @@ if __name__ == "__main__":
         trainable_params = 100 * _trainable / _total
 
         initial_lora_params = get_lora_params(server_model)
-        flocora_payload_size = compute_flower_parameters_size_bytes(initial_lora_params)
+        flocora_payload_size = compute_payload_size_bytes(initial_lora_params)
         model_size = flocora_payload_size
         initial_w_cost = float(full_model_size * pool_size)
         # Runtime recurring traffic is accumulated later from clients that
@@ -283,11 +269,11 @@ if __name__ == "__main__":
         args.initial_w_cost = initial_w_cost
         args.recurring_flocora_tcc = recurring_flocora_tcc
         args.total_flocora_tcc = total_flocora_tcc
-        kwargs_dict["initial_parameters"] = base_initial_parameters
+        kwargs_dict["initial_parameters"] = get_tensor_parameters(server_model,args.fedbn)
 
         # evaluate = get_evaluate_fn(server_model, test_set, device)
         # kwargs_dict["evaluate_fn"] = get_evaluate_fn(server_model, test_set, device)
-        kwargs_dict["evaluate_fn"] = EvaluateLora(server_model, lora_config, test_set, device, args, base_parameter_names, base_parameter_shapes)
+        kwargs_dict["evaluate_fn"] = EvaluateLora(server_model, lora_config, test_set, device, args)
 
         del server_model
         strategy = FedLora(**kwargs_dict)
@@ -451,7 +437,6 @@ if __name__ == "__main__":
             entity=args.entity,
             # set the wandb project where this run will be logged
             project=args.wandb_prj_name,
-            mode=args.wandb_mode,
             name=gen_run_name(args),
             # track hyperparameters and run metadata
             config=args

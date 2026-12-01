@@ -2,7 +2,6 @@ import gc
 import random
 import traceback
 
-from pathlib import Path
 from typing import Any, Iterable, Optional
 
 
@@ -14,9 +13,7 @@ from utils.utils import (
     get_params,
     train,
     inst_model_info,
-    compute_flower_parameters_size_bytes,
-    flower_parameters_size_bytes,
-    ndarrays_to_flower_parameters_payload,
+    compute_payload_size_bytes,
     estimate_serialization_flops,
     estimate_deserialization_flops,
     estimate_lora_projection_flops_from_payload,
@@ -42,28 +39,6 @@ def _expected_state_items(model: torch.nn.Module, fedbn: bool):
         return [(name, tensor) for name, tensor in model.state_dict().items() if "bn" not in name]
     return list(model.state_dict().items())
 
-
-def _base_state_cache_path(fl_info) -> Path:
-    safe_exp = str(getattr(fl_info, "exp_name", "experiment")).replace("/", "_")
-    safe_cid = str(getattr(fl_info, "cid", "client")).replace("/", "_")
-    cache_dir = Path("/tmp/flocora_base_state_cache")
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    return cache_dir / f"{safe_exp}_{safe_cid}.npy"
-
-
-def _save_base_state_cache(fl_info, parameters) -> None:
-    np.save(_base_state_cache_path(fl_info), np.array(parameters, dtype=object), allow_pickle=True)
-
-
-def _load_base_state_cache(fl_info):
-    cache_path = _base_state_cache_path(fl_info)
-    if not cache_path.exists():
-        raise RuntimeError(
-            "Missing cached base initialization payload for recurring FLoCoRA round. "
-            "The frozen base model W_0 must be loaded from the initial broadcast, not "
-            "silently recreated from random initialization."
-        )
-    return list(np.load(cache_path, allow_pickle=True))
 
 def _validate_parameter_layout(parameters, model: torch.nn.Module, fedbn: bool, model_name: str):
     """Validate incoming parameter list against the instantiated model layout."""
@@ -489,34 +464,7 @@ def mp_fit(info, fl_info,config, parameters, return_dict):
         cid = fl_info.cid
 
         net = inst_model_info(info)
-        received_parameters_for_accounting = parameters
-        payload_phase = str(config.get("flocora_payload_phase", "")).lower()
-
-        if fl_info.lora_config is not None and payload_phase == "base_initialization":
-            _validate_parameter_layout(
-                parameters,
-                net,
-                fedbn=info.fedbn,
-                model_name=getattr(info, "model", "unknown"),
-            )
-            if use_prune_srv:
-                parameters = prune(parameters,config["prate"])
-            set_params(net, parameters,fedbn=info.fedbn)
-            _save_base_state_cache(fl_info, parameters)
-            parameters = None
-        elif fl_info.lora_config is not None and payload_phase == "peft_recurring":
-            cached_base_parameters = _load_base_state_cache(fl_info)
-            _validate_parameter_layout(
-                cached_base_parameters,
-                net,
-                fedbn=info.fedbn,
-                model_name=getattr(info, "model", "unknown"),
-            )
-            set_params(net, cached_base_parameters,fedbn=info.fedbn)
-
         if fl_info.lora_config is not None :
-            if payload_phase not in {"base_initialization", "peft_recurring"}:
-                raise ValueError(f"Unknown FLoCoRA payload phase: {payload_phase!r}.")
             net = inject_low_rank(net,fl_info.lora_config)
 
         if fl_info.apply_quant:
@@ -526,24 +474,25 @@ def mp_fit(info, fl_info,config, parameters, return_dict):
         if parameters is not None:
             if fl_info.lora_config is not None:
                 received_lora_payload = _is_lora_payload(parameters, net)
-                if payload_phase != "peft_recurring":
-                    raise ValueError(
-                        "FLoCoRA base_initialization parameters must be consumed before "
-                        "LoRA injection and must not be loaded into a PEFT-wrapped model."
+                if received_lora_payload:
+                    _validate_lora_parameter_layout(
+                        parameters,
+                        net,
+                        model_name=getattr(info, "model", "unknown"),
                     )
-                if not received_lora_payload:
-                    raise ValueError(
-                        "FLoCoRA peft_recurring phase requires a PEFT payload matching "
-                        "get_lora_state_items(net)."
+                    if use_prune_srv:
+                        parameters = prune(parameters,config["prate"])
+                    set_lora_params(net, parameters)
+                else:
+                    _validate_parameter_layout(
+                        parameters,
+                        net,
+                        fedbn=info.fedbn,
+                        model_name=getattr(info, "model", "unknown"),
                     )
-                _validate_lora_parameter_layout(
-                    parameters,
-                    net,
-                    model_name=getattr(info, "model", "unknown"),
-                )
-                if use_prune_srv:
-                    parameters = prune(parameters,config["prate"])
-                set_lora_params(net, parameters)
+                    if use_prune_srv:
+                        parameters = prune(parameters,config["prate"])
+                    set_params(net, parameters,fedbn=info.fedbn)
             else:
                 _validate_parameter_layout(
                     parameters,
@@ -659,19 +608,20 @@ def mp_fit(info, fl_info,config, parameters, return_dict):
         if use_prune:
             params = prune(params,config["prate"])
 
-        upload_traffic = compute_flower_parameters_size_bytes(params)
-        if payload_phase == "base_initialization":
-            download_traffic = 0.0
-        else:
-            download_traffic = flower_parameters_size_bytes(received_parameters_for_accounting)
-        serialized_upload_parameters = ndarrays_to_flower_parameters_payload(params)
-        serialized_download_parameters = (
-            None
-            if payload_phase == "base_initialization"
-            else ndarrays_to_flower_parameters_payload(received_parameters_for_accounting)
-        )
-        serialization_flops = estimate_serialization_flops(serialized_upload_parameters)
-        deserialization_flops = estimate_deserialization_flops(serialized_download_parameters)
+        upload_traffic = compute_payload_size_bytes(params)
+        download_traffic = compute_payload_size_bytes(parameters)
+        server_round = int(config.get("server_round", 0) or 0)
+        if (
+            fl_info.lora_config is not None
+            and server_round == 1
+            and not received_lora_payload
+        ):
+            # The abnormal first full-model download is accounted at round 0.
+            # From round 1 onward, report the conceptual LoRA payload size
+            # (A/B matrices plus PEFT modules_to_save, e.g. ablation mode 2).
+            download_traffic = compute_payload_size_bytes(params)
+        serialization_flops = estimate_serialization_flops(params)
+        deserialization_flops = estimate_deserialization_flops(parameters)
         flop_metrics["serialization_flops_round_clients"] = float(serialization_flops)
         flop_metrics["deserialization_flops_round_clients"] = float(deserialization_flops)
         flop_metrics["upload_traffic"] = float(upload_traffic)

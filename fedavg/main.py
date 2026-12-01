@@ -1,7 +1,6 @@
 import copy
 import csv
 import gc
-import io
 import math
 import os
 import random
@@ -16,32 +15,6 @@ from config import get_config
 from data_utils import get_dataset
 from compression import compress_csr, decompress_csr, pack_csr, unpack_csr
 from resnet18 import BasicBlock, ResNet18
-
-
-WANDB_METRIC_ALLOWLIST = (
-    "compression_flops_clients",
-    "decompression_flops_clients",
-    "round_flops",
-    "compression_flops_server",
-    "decompression_flops_server",
-    "acc_servers_highest",
-    "overall_traffic",
-    "upload_traffic",
-    "download_traffic",
-    "client_id",
-    "round",
-    "sparsity",
-)
-
-
-def filter_wandb_metrics(report):
-    return {key: report[key] for key in WANDB_METRIC_ALLOWLIST if key in report}
-
-
-def log_wandb_metrics(report, **kwargs):
-    wandb_payload = filter_wandb_metrics(report)
-    if wandb_payload:
-        wandb.log(wandb_payload, **kwargs)
 
 
 def estimate_module_forward_flops(module, inputs, output):
@@ -188,12 +161,6 @@ def evaluate(model, loader, device, collect_flops=False):
 
 def tensor_dict_bytes(tensor_dict):
     return sum(t.element_size() * t.nelement() for t in tensor_dict.values())
-
-
-def serialized_tensor_dict_bytes(tensor_dict):
-    buffer = io.BytesIO()
-    torch.save({k: v.detach().cpu() for k, v in tensor_dict.items()}, buffer)
-    return len(buffer.getvalue())
 
 
 def compute_upload_traffic_for_round(per_client_upload_bytes):
@@ -904,7 +871,6 @@ def main():
     if args.wandb_enabled:
         wandb.init(
             project=args.wandb_project,
-            mode=args.wandb_mode,
             name=run_name,
             config={k: v for k, v in vars(args).items()},
         )
@@ -931,32 +897,32 @@ def main():
     total_round_flops_compression = 0
     total_flops = 0
     num_model_params = int(sum(param.numel() for param in global_model.parameters()))
-    # output_dir = "output"
-    # os.makedirs(output_dir, exist_ok=True)
-    # flops_log_path = os.path.join(output_dir, "round_flops_metrics.csv")
-    # with open(flops_log_path, "w", newline="", encoding="utf-8") as csvfile:
-        # writer = csv.writer(csvfile)
-        # writer.writerow(
-            # [
-                # "round",
-                # "round_flops",
-                # "local_training_flops_round",
-                # "aggregation_flops_round",
-                # "evaluation_flops_round",
-                # "serialization_flops_round",
-                # "round_flops_compression",
-                # "server_compression_flops_round",
-                # "client_compression_flops_round",
-                # "server_decompression_flops_round",
-                # "client_decompression_flops_round",
-                # "total_flops",
-                # "total_flops_compression",
-                # "acc_servers_highest",
-                # "overall_traffic",
-                # "upload_traffic",
-                # "download_traffic",
-            # ]
-        # )
+    output_dir = "output"
+    os.makedirs(output_dir, exist_ok=True)
+    flops_log_path = os.path.join(output_dir, "round_flops_metrics.csv")
+    with open(flops_log_path, "w", newline="", encoding="utf-8") as csvfile:
+        writer = csv.writer(csvfile)
+        writer.writerow(
+            [
+                "round",
+                "round_flops",
+                "local_training_flops_round",
+                "aggregation_flops_round",
+                "evaluation_flops_round",
+                "serialization_flops_round",
+                "round_flops_compression",
+                "server_compression_flops_round",
+                "client_compression_flops_round",
+                "server_decompression_flops_round",
+                "client_decompression_flops_round",
+                "total_flops",
+                "total_flops_compression",
+                "acc_servers_highest",
+                "overall_traffic",
+                "upload_traffic",
+                "download_traffic",
+            ]
+        )
 
     for round_idx in range(args.n_epoch):
         m = max(1, int(args.client_fraction * n_clients))
@@ -1100,9 +1066,6 @@ def main():
             training_loss.append(train_loss)
 
             delta_dict = {k: state_dict[k] - global_state_device[k] for k in param_keys}
-            dense_upload_bytes = None
-            if not args.enable_sparse_masking and args.quantization_bits is None:
-                dense_upload_bytes = serialized_tensor_dict_bytes(delta_dict)
             # Apply Gauss-Southwell masking only for the payload that is transmitted back
             # to the server. The dense delta is kept for local metrics and aggregation
             # bookkeeping.
@@ -1159,8 +1122,6 @@ def main():
                 for key in aggregated_delta.keys():
                     aggregated_delta[key] += reconstructed_state_dict[key] * weight
 
-            if dense_upload_bytes is not None:
-                client_upload_bytes = dense_upload_bytes
             per_client_upload_bytes.append(client_upload_bytes)
 
             metrics.update({"client_id": idx, "round": round_idx + 1})
@@ -1171,11 +1132,12 @@ def main():
             gs_flops_round += metrics.get("gs_flops", 0)
 
             if args.wandb_enabled:
-                log_wandb_metrics(
+                wandb.log(
                     {
                         "client_id": idx,
                         "round": round_idx + 1,
                         "sparsity": metrics["sparsity"],
+                        "density": metrics["density"],
                     },
                     step=round_idx + 1,
                     commit=False,
@@ -1296,7 +1258,7 @@ def main():
         report["acc_servers_lowest"] = acc_servers_mean - acc_servers_std
         report["acc_servers_highest"] = acc_servers_mean + acc_servers_std
 
-        model_size_bytes = serialized_tensor_dict_bytes(global_state)
+        model_size_bytes = tensor_dict_bytes(global_state)
         upload_traffic = compute_upload_traffic_for_round(per_client_upload_bytes)
         download_traffic = compute_download_traffic_for_round(model_size_bytes, selected_count)
         overall_traffic = compute_overall_traffic_for_round(upload_traffic, download_traffic)
@@ -1379,31 +1341,31 @@ def main():
             report["bitmask_values/numel"] = int(bitmask_numel_round)
 
         if args.wandb_enabled:
-            log_wandb_metrics(report, step=round_idx + 1, commit=True)
+            wandb.log(report, step=round_idx + 1, commit=True)
 
-        # with open(flops_log_path, "a", newline="", encoding="utf-8") as csvfile:
-            # writer = csv.writer(csvfile)
-            # writer.writerow(
-                # [
-                    # round_idx + 1,
-                    # int(round_flops),
-                    # int(local_training_flops_round),
-                    # int(aggregation_flops_round),
-                    # int(evaluation_flops_round),
-                    # int(serialization_flops_round),
-                    # int(round_flops_compression),
-                    # int(server_compression_flops_round),
-                    # int(client_compression_flops_round),
-                    # int(server_decompression_flops_round),
-                    # int(client_decompression_flops_round),
-                    # int(total_flops),
-                    # int(total_flops_compression),
-                    # float(report["acc_servers_highest"]),
-                    # int(overall_traffic),
-                    # int(upload_traffic),
-                    # int(download_traffic),
-                # ]
-            # )
+        with open(flops_log_path, "a", newline="", encoding="utf-8") as csvfile:
+            writer = csv.writer(csvfile)
+            writer.writerow(
+                [
+                    round_idx + 1,
+                    int(round_flops),
+                    int(local_training_flops_round),
+                    int(aggregation_flops_round),
+                    int(evaluation_flops_round),
+                    int(serialization_flops_round),
+                    int(round_flops_compression),
+                    int(server_compression_flops_round),
+                    int(client_compression_flops_round),
+                    int(server_decompression_flops_round),
+                    int(client_decompression_flops_round),
+                    int(total_flops),
+                    int(total_flops_compression),
+                    float(report["acc_servers_highest"]),
+                    int(overall_traffic),
+                    int(upload_traffic),
+                    int(download_traffic),
+                ]
+            )
 
         print(f"Round {round_idx + 1}, Clients Acc: {acc_clients}, Server Acc: {acc_servers}")
         cleanup_memory()

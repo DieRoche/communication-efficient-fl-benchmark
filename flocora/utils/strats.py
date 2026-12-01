@@ -7,7 +7,7 @@ import numpy as np
 
 from log import logger, HFILE
 from utils.lora import extract_AB_matrix, get_lora_state_items, set_lora_params
-from utils.utils import test, save_model, set_params, maybe_log_to_wandb, flower_parameters_size_bytes
+from utils.utils import test, save_model, set_params, maybe_log_to_wandb
 
 
 def _to_serializable(value: Any) -> Any:
@@ -188,7 +188,7 @@ def _build_traffic_metrics(
     if server_round != 0 or strategy not in {"fedlora", "fedloha"}:
         return {}
 
-    fallback_full_model_size = flower_parameters_size_bytes(parameters)
+    fallback_full_model_size = _compute_model_payload_size(parameters)
     download_traffic_per_client = _ensure_float(
         getattr(args, "initial_w_size_bytes", fallback_full_model_size)
     )
@@ -258,16 +258,7 @@ class Evaluate:
 
 
 class EvaluateLora:
-    def __init__(
-        self,
-        model,
-        lora_config,
-        test_set,
-        device,
-        args: Namespace,
-        base_parameter_names=None,
-        base_parameter_shapes=None,
-    ):
+    def __init__(self, model, lora_config, test_set, device, args: Namespace):
         self.args = args
         eval_batch_size = int(getattr(args, "batch_size", 256))
         self.test_loader = DataLoader(
@@ -279,58 +270,23 @@ class EvaluateLora:
         )
         self.model = model
         self.device = device
-        self.base_parameter_names = list(base_parameter_names or [])
-        self.base_parameter_shapes = [tuple(shape) for shape in (base_parameter_shapes or [])]
-        self._peft_payload_initialized = False
         self.past_a_matrix, self.past_b_matrix = extract_AB_matrix(model.state_dict())
 
-    def _plain_base_state_items(self):
-        if not self.base_parameter_names or not self.base_parameter_shapes:
-            raise ValueError("EvaluateLora requires plain base-model parameter metadata.")
-        return list(zip(self.base_parameter_names, self.base_parameter_shapes))
-
-    def _set_base_params(self, parameters) -> None:
-        expected = self._plain_base_state_items()
-        if parameters is None or len(parameters) != len(expected):
-            raise ValueError(
-                f"Expected base initialization payload with {len(expected)} tensors, "
-                f"received {0 if parameters is None else len(parameters)}."
-            )
-        current_state = self.model.state_dict()
-        updates = {}
-        for idx, (name, expected_shape) in enumerate(expected):
-            param = parameters[idx]
-            if tuple(getattr(param, "shape", ())) != tuple(expected_shape):
-                raise ValueError(
-                    f"Base initialization tensor shape mismatch at index {idx} "
-                    f"({name}): received {tuple(getattr(param, 'shape', ()))}, "
-                    f"expected {tuple(expected_shape)}."
-                )
-            candidate_names = (name, f"base_model.model.{name}")
-            target_name = next((key for key in candidate_names if key in current_state), None)
-            if target_name is None:
-                raise ValueError(f"Could not map base initialization tensor {name!r} into PEFT model.")
-            updates[target_name] = torch.from_numpy(np.copy(param))
-        current_state.update(updates)
-        self.model.load_state_dict(current_state, strict=False)
-
-    def _set_lora_for_phase(self, server_round, parameters) -> None:
+    def _set_lora_or_full_params(self, parameters) -> None:
         expected_lora_tensors = len(get_lora_state_items(self.model))
         received_tensors = len(parameters) if parameters is not None else 0
         if received_tensors == expected_lora_tensors:
             set_lora_params(self.model, parameters)
-            self._peft_payload_initialized = True
-            return
-        if self._peft_payload_initialized:
-            raise ValueError(
-                "EvaluateLora expected a recurring PEFT payload after adapter aggregation, "
-                f"received {received_tensors} tensors instead of {expected_lora_tensors}."
-            )
-        self._set_base_params(parameters)
+        else:
+            # If a fit round returns no aggregate (for example, all sampled
+            # clients failed due to GPU pressure), Flower keeps the previous
+            # server parameters. For the initial LoRA state this payload is the
+            # full PEFT model, not just the adapter tensors, even on round > 0.
+            set_params(self.model, parameters, self.args.fedbn)
 
     def __call__(self, server_round, parameters, config):
         if self.args.strategy in {"fedlora", "fedloha"}:
-            self._set_lora_for_phase(server_round, parameters)
+            self._set_lora_or_full_params(parameters)
         else:
             set_params(self.model, parameters, self.args.fedbn)
         to_log = {}

@@ -31,10 +31,8 @@ def start_server(srv_addr, strategy, num_rounds, server_queue):
         import wandb
 
         wandb.init(
-            entity=args.entity,
             # set the wandb project where this run will be logged
             project=args.wandb_prj_name,
-            mode=args.wandb_mode,
             # track hyperparameters and run metadata
             config=args,
         )

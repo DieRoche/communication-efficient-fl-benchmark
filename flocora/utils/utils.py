@@ -16,40 +16,6 @@ import args as args_module
 
 SCALING_FACTOR = 1.2
 
-WANDB_METRIC_ALLOWLIST = frozenset(
-    {
-        "compression_flops_clients",
-        "decompression_flops_clients",
-        "round_flops",
-        "compression_flops_server",
-        "decompression_flops_server",
-        "acc_servers_highest",
-        "overall_traffic",
-        "upload_traffic",
-        "download_traffic",
-    }
-)
-
-
-def filter_wandb_metrics(metrics: Mapping[str, float]) -> Dict[str, float]:
-    """Return a new W&B payload containing only approved experiment metrics."""
-
-    return {key: value for key, value in metrics.items() if key in WANDB_METRIC_ALLOWLIST}
-
-
-def _log_wandb_metrics(metrics: Mapping[str, float], *, step: Optional[int] = None) -> bool:
-    """Log the filtered W&B payload if any approved metrics are present."""
-
-    wandb_payload = filter_wandb_metrics(metrics)
-    if not wandb_payload:
-        return False
-
-    import wandb
-
-    wandb.log(wandb_payload, step=step)
-    return True
-
-
 def get_random_guess_perf(dataset):
     if dataset == "cifar10":
         return 1 / 10 * SCALING_FACTOR
@@ -78,42 +44,10 @@ def adjust_learning_rate(args, optimizer, len_loader, step):
         param_group['lr'] = lr
     return lr
 
-def ndarrays_to_flower_parameters_payload(ndarrays):
-    """Convert ndarray payloads to Flower Parameters as transmitted by NumPyClient."""
+def get_tensor_parameters(model,fedbn=False):
     from flwr.common.parameter import ndarrays_to_parameters
 
-    return ndarrays_to_parameters(ndarrays)
-
-
-def serialized_flower_parameters_size_bytes(parameters) -> float:
-    """Return canonical serialized Flower Parameters protobuf payload bytes."""
-    if parameters is None:
-        return 0.0
-
-    try:
-        from flwr.common.serde import parameters_to_proto
-    except ImportError:
-        from flwr.common.serde import parameters_to_proto_msg as parameters_to_proto
-
-    return float(len(parameters_to_proto(parameters).SerializeToString()))
-
-
-def flower_parameters_size_bytes(payload) -> float:
-    """Return serialized Flower Parameters bytes for Parameters or ndarray lists."""
-    if payload is None:
-        return 0.0
-    if hasattr(payload, "tensors") and hasattr(payload, "tensor_type"):
-        return serialized_flower_parameters_size_bytes(payload)
-    return serialized_flower_parameters_size_bytes(ndarrays_to_flower_parameters_payload(payload))
-
-
-def compute_flower_parameters_size_bytes(ndarrays) -> float:
-    """Return complete serialized tensor bytes in Flower Parameters representation."""
-    return flower_parameters_size_bytes(ndarrays)
-
-
-def get_tensor_parameters(model,fedbn=False):
-    return ndarrays_to_flower_parameters_payload(
+    return ndarrays_to_parameters(
         get_params(model,fedbn)
     )
 
@@ -402,8 +336,8 @@ def compute_payload_size_bytes(payload: Any) -> float:
     if isinstance(payload, (list, tuple)):
         return float(sum(compute_payload_size_bytes(v) for v in payload))
 
-    if hasattr(payload, "tensors") and hasattr(payload, "tensor_type"):
-        return serialized_flower_parameters_size_bytes(payload)
+    if hasattr(payload, "tensors") and isinstance(getattr(payload, "tensors"), list):
+        return float(sum(len(tensor) for tensor in getattr(payload, "tensors")))
 
     try:
         np_array = np.asarray(payload)
@@ -429,8 +363,8 @@ def compute_payload_num_elements(payload: Any) -> float:
     if isinstance(payload, (list, tuple)):
         return float(sum(compute_payload_num_elements(v) for v in payload))
 
-    if hasattr(payload, "tensors") and hasattr(payload, "tensor_type"):
-        return serialized_flower_parameters_size_bytes(payload)
+    if hasattr(payload, "tensors") and isinstance(getattr(payload, "tensors"), list):
+        return float(sum(len(tensor) for tensor in getattr(payload, "tensors")))
 
     try:
         np_array = np.asarray(payload)
@@ -675,7 +609,9 @@ def maybe_log_to_wandb(metrics: Mapping[str, float], *, step: Optional[int] = No
 
         log_payload["round"] = float(step)
 
-    _log_wandb_metrics(log_payload, step=step)
+    import wandb
+
+    wandb.log(log_payload, step=step)
 
 
 def _extract_metric_values(
@@ -802,13 +738,13 @@ def tell_history(
     if report:
         infos["report"] = report
 
-    # Preserve the complete Flower history/test summary/local result output.
-    # W&B filtering happens only after this local artifact is written.
     with open(path + file_name + ".npy", "wb") as f:
         np.save(f, infos)
 
     if args is not None and args.wandb and report:
-        _log_wandb_metrics(report)
+        import wandb
+
+        wandb.log(report)
 
 
 def inst_model_info(model_info: Info, use_proj: bool = False, out_dim: int = -1):
