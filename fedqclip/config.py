@@ -30,6 +30,7 @@ def get_config():
     parser.add_argument("--lr", type=float, default=0.01)
     parser.add_argument("--model", type=str, default="resnet")
     parser.add_argument("--seed", type=int, default=5)
+    parser.add_argument("--data_root", type=str, default=".", help="folder that holds (or receives) the torchvision datasets")
 
     parser.add_argument("--gamma_c", type=float, default=10)
     parser.add_argument("--gamma_s", type=float, default=1e6)

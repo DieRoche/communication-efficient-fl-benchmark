@@ -173,7 +173,7 @@ def inspect_client_data(client_data, client_idx=0, n_samples=10, dataset_name='m
 def get_dataset(args):
     transform = None
     if args.dataset == 'mnist':
-        data = datasets.MNIST(root=".", download=True)
+        data = datasets.MNIST(root=args.data_root, download=True)
         n_classes = 10
         transform = transforms.Compose([transforms.ToTensor()])
     elif args.dataset == 'cifar10':
@@ -187,7 +187,7 @@ def get_dataset(args):
                 ),
             ]
         )
-        data = datasets.CIFAR10(root=".", download=True, transform=transform)
+        data = datasets.CIFAR10(root=args.data_root, download=True, transform=transform)
         
     elif args.dataset == 'cifar100':
         n_classes = 100
@@ -200,7 +200,7 @@ def get_dataset(args):
                 ),
             ]
         )
-        data = datasets.CIFAR100(root=".", download=True, transform=transform)
+        data = datasets.CIFAR100(root=args.data_root, download=True, transform=transform)
     else:
         raise NotImplementedError
 
